@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
@@ -17,8 +18,8 @@ using MediaFontFamily = System.Windows.Media.FontFamily;
 
 namespace DesktopGlassBox
 {
-    // Zero-DropShadowEffect, GPU BitmapCache-backed 120fps animated top flyout
-    // Auto-disposes itself 2.5s after closing so idle memory footprint stays near 0 KB!
+    // Zero-DropShadowEffect, native-refresh-rate animated top flyout (NO BitmapCache on AllowsTransparency=true!)
+    // Auto-disposes itself 15s after closing so idle memory footprint stays near 0 KB!
     abstract class TopBarAnimatedFlyout : Window
     {
         protected static readonly MediaFontFamily UiFont = new MediaFontFamily("Segoe UI, Microsoft YaHei UI");
@@ -33,6 +34,7 @@ namespace DesktopGlassBox
         private Border _animHost;
         private bool _isLogicallyOpen = false;
         private bool _isClosingAnim = false;
+        private DateTime _shownAtUtc = DateTime.MinValue;
 
         public event Action CollapsedAndReadyToDispose;
         public DateTime LastDeactivatedUtc { get; private set; }
@@ -55,8 +57,10 @@ namespace DesktopGlassBox
             Topmost = true;
             Width = width;
             SizeToContent = SizeToContent.Height;
+            SnapsToDevicePixels = true;
+            UseLayoutRounding = true;
 
-            // Crisp dual-rim dark glass card (NO expensive software DropShadowEffect!)
+            // Crisp dual-rim dark glass card (NO DropShadowEffect and NO BitmapCache — avoids WPF 4.8 layered-window invisible-surface bug!)
             var innerCard = new Border
             {
                 CornerRadius = new CornerRadius(13),
@@ -74,15 +78,23 @@ namespace DesktopGlassBox
                 BorderThickness = new Thickness(1),
                 Margin = new Thickness(4, 2, 4, 6),
                 RenderTransform = _slide,
-                CacheMode = new BitmapCache { EnableClearType = true, SnapsToDevicePixels = true },
                 Child = innerCard
             };
 
             Content = _animHost;
 
+            SourceInitialized += (s, e) =>
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                int ex = DockWin32.GetWindowLong(hwnd, DockWin32.GWL_EXSTYLE);
+                ex |= DockWin32.WS_EX_TOOLWINDOW;
+                DockWin32.SetWindowLong(hwnd, DockWin32.GWL_EXSTYLE, ex);
+            };
+
             Deactivated += (s, e) =>
             {
-                if (_isLogicallyOpen)
+                // Ignore transient focus jitter within 120ms of opening
+                if (_isLogicallyOpen && (DateTime.UtcNow - _shownAtUtc).TotalMilliseconds >= 120)
                 {
                     LastDeactivatedUtc = DateTime.UtcNow;
                     CollapseAnimated();
@@ -110,6 +122,7 @@ namespace DesktopGlassBox
             // Can immediately interrupt an in-progress close animation -> zero dropped clicks on rapid tapping!
             _isClosingAnim = false;
             _isLogicallyOpen = true;
+            _shownAtUtc = DateTime.UtcNow;
             Left = leftDip;
             Top = topDip;
 
@@ -119,6 +132,8 @@ namespace DesktopGlassBox
             _slide.Y = -12;
 
             if (!IsVisible) Show();
+            Topmost = false;
+            Topmost = true;
             Activate();
 
             var slideIn = new DoubleAnimation(-12, 0, TimeSpan.FromMilliseconds(135))

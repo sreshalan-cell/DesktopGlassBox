@@ -1775,6 +1775,7 @@ namespace DesktopGlassBox
             DockWin32.GetClassName(fg, clsSb, clsSb.Capacity);
             string cls = clsSb.ToString();
             if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd") return false;
+            if (DockWin32.IsZoomed(fg)) return false;
 
             DockWin32.RECT rc;
             if (!DockWin32.GetWindowRect(fg, out rc)) return false;
