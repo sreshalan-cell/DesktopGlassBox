@@ -1,0 +1,26 @@
+# Local user data & personal configs (never commit!)
+groups.txt
+dock_pins.txt
+config.ini
+
+# Internal notes / scratch docs
+handoff.md
+*_handoff*.md
+*.local.md
+
+# Build & release artifacts (publish binaries via GitHub Releases instead)
+*.exe
+*.dll
+*.pdb
+*.zip
+*.7z
+*.log
+
+# IDE & OS clutter
+.vs/
+.vscode/
+bin/
+obj/
+Thumbs.db
+Desktop.ini
+.DS_Store
