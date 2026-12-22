@@ -8,7 +8,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4?style=flat-square)](https://www.microsoft.com/windows)
 [![Runtime](https://img.shields.io/badge/Runtime-.NET%204.8%20Built--in-512BD4?style=flat-square)](#系统要求)
-[![Size](https://img.shields.io/badge/Single%20EXE-~223%20KB-22C55E?style=flat-square)](#核心特性)
+[![Size](https://img.shields.io/badge/Single%20EXE-~235%20KB-22C55E?style=flat-square)](#核心特性)
 [![Memory](https://img.shields.io/badge/Idle%20RAM-~3.5--8%20MB-38BDF8?style=flat-square)](#核心特性)
 [![License](https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square)](./LICENSE)
 
@@ -21,7 +21,7 @@
 ## 项目简介
 
 **DesktopGlassBox** 是一个完全基于 Windows 系统内置 `.NET Framework 4.8 + WPF + Win32` 打造的极简桌面壳层美化工具。  
-它拒绝 Electron / WebView2 / Chromium 等重型框架，全部源码联合编译后仅为单个约 **`223 KB`** 的原生 `.exe`，稳态独占内存约 **`3.5–8 MB`**，同时严守 **「绝不搬动桌面原文件、所有系统修改 100% 一键可逆」** 的安全原则。
+它拒绝 Electron / WebView2 / Chromium 等重型框架，全部源码联合编译后仅为单个约 **`235 KB`** 的原生 `.exe`，稳态独占内存约 **`3.5–8 MB`**，同时严守 **「绝不搬动桌面原文件、所有系统修改 100% 一键可逆」** 的安全原则。
 
 > 💡 **预览截图区**：上传 `docs/preview.png` 后可在此展示你的桌面实拍图。
 > <!-- ![DesktopGlassBox Preview](./docs/preview.png) -->
@@ -32,6 +32,9 @@
 
 ### 1. 全屏毛玻璃分组收纳篮（Launchpad）
 - **`F4` 随时呼出**：4 列自由网格布局，支持空槽拖拽、1 对 1 自由互换与自定义分组。
+- **自由定制大小（全局缩放 + 单篮独立行数）**：
+  - 右上角内置 **`大小 100%`** 毛玻璃调节面板（紧凑 80% / 标准 100% / 舒适 115% / 大号 130% 与 `70%–135%` 滑块，同时支持 `Ctrl + 滚轮` / `Ctrl + 0` 实时高清缩放）；
+  - 每个分组卡片均支持**独立调节行数（自动 / 1–8 行）**：鼠标悬停卡片右上角浮现 `−` / `+` 快捷微调，或通过 `···` 菜单精准指定（含防吞图标下限兜底，永久持久化）。
 - **`Shift + F4` 显隐原生桌面图标**：一键隐藏杂乱的桌面原图标，同时**绝不移动、不改名、不删除**任何原文件（分组映射仅记录在本地 `groups.txt`）。
 - **高刷 GPU 动画**：自动对齐显示器原生刷新率（支持 60Hz / 120Hz / 144Hz / 180Hz+）。
 
@@ -79,7 +82,7 @@ cd DesktopGlassBox
 .\build.ps1
 ```
 
-编译成功后同目录将生成约 `223 KB` 的 `DesktopGlassBox.exe`，再运行 `.\启用管理员免弹窗自启.ps1` 即可启用。
+编译成功后同目录将生成约 `235 KB` 的 `DesktopGlassBox.exe`，再运行 `.\启用管理员免弹窗自启.ps1` 即可启用。
 
 > ⚠️ **关于 Windows SmartScreen 提示**：本项目为个人开源单文件程序，未购买商业 EV 代码签名证书，首次运行预编译 `.exe` 时系统可能弹出「Windows 已保护你的电脑」提示。你可以点击「仍要运行」，或直接通过上述**方式二**亲自审查全部 5 个 `.cs` 源码并用系统自带编译器本地编译，100% 透明放心。
 
@@ -91,6 +94,8 @@ cd DesktopGlassBox
 | :--- | :--- |
 | `F4` | 呼出 / 关闭全屏毛玻璃分组收纳篮 |
 | `Shift + F4` | 一键隐藏 / 恢复原生桌面图标 |
+| `Ctrl + 滚轮` / `Ctrl + 0`（收纳篮内） | 实时全局缩放收纳篮大小（70%–135%）/ 一键恢复 100% |
+| 悬停分组卡片右上角 `−` / `+` 或 `···` | 单独调节该分组收纳篮行数（自动 / 1–8 行） |
 | 左键点击 Dock 单窗图标 | 置顶还原 / 再次点击最小化 |
 | 左键点击 Dock 多开图标 | 弹出毛玻璃窗口列表（精准选窗 / 单窗关闭 `×`） |
 | 鼠标滚轮（悬停 Dock 多开图标） | 快速顺序切换该应用的多个窗口 |

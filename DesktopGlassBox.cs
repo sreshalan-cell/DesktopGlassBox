@@ -95,6 +95,7 @@ namespace DesktopGlassBox
         public string Name;
         public string AccentHex;
         public bool IsInbox; // Special "新加入 / 未分组" island
+        public int CustomRows = 0; // 0 = auto, 1..8 = user-defined row count for this basket
         public List<string> ItemPaths = new List<string>();
     }
 
@@ -112,6 +113,14 @@ namespace DesktopGlassBox
         public TopBarVisualStyle TopBarStyle = TopBarVisualStyle.Transparent;
         public TopBarInkMode TopBarInk = TopBarInkMode.Auto;
         public bool TopBarShowSeconds = false;
+        public int LaunchpadScalePercent = 100;
+
+        public static int ClampLaunchpadScale(int pct)
+        {
+            if (pct < 70) return 70;
+            if (pct > 135) return 135;
+            return (int)(Math.Round(pct / 5.0) * 5);
+        }
 
         private static string ConfigPath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.ini"); } }
         private static string GroupsPath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "groups.txt"); } }
@@ -183,6 +192,11 @@ namespace DesktopGlassBox
                             bool b;
                             if (bool.TryParse(val, out b)) cfg.TopBarShowSeconds = b;
                         }
+                        else if (key.Equals("LaunchpadScalePercent", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int sp;
+                            if (int.TryParse(val, out sp)) cfg.LaunchpadScalePercent = ClampLaunchpadScale(sp);
+                        }
                     }
                 }
             }
@@ -208,6 +222,7 @@ namespace DesktopGlassBox
                 sb.AppendLine("TopBarStyle=" + TopBarStyle.ToString());
                 sb.AppendLine("TopBarInk=" + TopBarInk.ToString());
                 sb.AppendLine("TopBarShowSeconds=" + TopBarShowSeconds.ToString());
+                sb.AppendLine("LaunchpadScalePercent=" + ClampLaunchpadScale(LaunchpadScalePercent).ToString());
                 File.WriteAllText(ConfigPath, sb.ToString(), Encoding.UTF8);
             }
             catch { }
@@ -235,12 +250,20 @@ namespace DesktopGlassBox
                         string[] parts = inner.Split('|');
                         if (parts.Length >= 3)
                         {
+                            int customRows = 0;
+                            if (parts.Length >= 4)
+                            {
+                                int parsedRows;
+                                if (int.TryParse(parts[3], out parsedRows) && parsedRows >= 1 && parsedRows <= 8)
+                                    customRows = parsedRows;
+                            }
                             current = new GroupModel
                             {
                                 Id = parts[0],
                                 Name = parts[1],
                                 AccentHex = parts[2],
-                                IsInbox = parts[0].Equals("inbox", StringComparison.OrdinalIgnoreCase)
+                                IsInbox = parts[0].Equals("inbox", StringComparison.OrdinalIgnoreCase),
+                                CustomRows = customRows
                             };
                             groups.Add(current);
                         }
@@ -268,7 +291,10 @@ namespace DesktopGlassBox
                 {
                     string safeName = (g.Name ?? "未命名分组").Replace("|", " ").Replace("]", "").Trim();
                     if (string.IsNullOrEmpty(safeName)) safeName = "未命名分组";
-                    sb.AppendLine(string.Format("[GROUP|{0}|{1}|{2}]", g.Id, safeName, g.AccentHex ?? "#60C3FF"));
+                    if (!g.IsInbox && g.CustomRows >= 1 && g.CustomRows <= 8)
+                        sb.AppendLine(string.Format("[GROUP|{0}|{1}|{2}|{3}]", g.Id, safeName, g.AccentHex ?? "#60C3FF", g.CustomRows));
+                    else
+                        sb.AppendLine(string.Format("[GROUP|{0}|{1}|{2}]", g.Id, safeName, g.AccentHex ?? "#60C3FF"));
                     foreach (var p in g.ItemPaths)
                     {
                         if (string.IsNullOrWhiteSpace(p)) sb.AppendLine("__EMPTY__");
@@ -1052,6 +1078,13 @@ namespace DesktopGlassBox
             SaveGroupsState();
         }
 
+        public void SetGroupRows(GroupModel g, int customRows)
+        {
+            if (g == null || g.IsInbox) return;
+            g.CustomRows = (customRows <= 0) ? 0 : Math.Max(1, Math.Min(8, customRows));
+            SaveGroupsState();
+        }
+
         public void MoveGroupOrder(GroupModel g, int delta)
         {
             if (g == null || g.IsInbox) return;
@@ -1573,6 +1606,15 @@ namespace DesktopGlassBox
         private readonly TextBox _searchBox;
         private readonly TextBlock _searchPlaceholder;
         private readonly Border _clearBtn;
+        private readonly Border _scaleBtn;
+        private readonly TextBlock _scaleBtnLabel;
+        private readonly Border _scalePopover;
+        private readonly TextBlock _scaleValueText;
+        private readonly Slider _scaleSlider;
+        private readonly Dictionary<int, Border> _scalePresetButtons = new Dictionary<int, Border>();
+        private readonly DispatcherTimer _scaleSaveDebounce;
+        private bool _updatingScaleUi = false;
+        private string _hoveredGroupId = null;
         private readonly Border _newGroupBtn;
         private readonly TextBlock _newGroupLabel;
         private readonly Border _desktopToggleBtn;
@@ -1660,7 +1702,17 @@ namespace DesktopGlassBox
             {
                 if (_isDragging || _dragCandidate != null || _suppressDeactivate || _dialogOverlay.Visibility == Visibility.Visible) return;
                 if ((DateTime.UtcNow - _lastMenuClosedAt).TotalMilliseconds < 220) return;
-                if (!IsClickInsideInteractiveArea(e.OriginalSource as DependencyObject))
+                var src = e.OriginalSource as DependencyObject;
+                if (_scalePopover.Visibility == Visibility.Visible)
+                {
+                    if (!IsDescendantOf(src, _scalePopover) && !IsDescendantOf(src, _scaleBtn))
+                    {
+                        HideScalePopover();
+                        e.Handled = true;
+                        return;
+                    }
+                }
+                if (!IsClickInsideInteractiveArea(src))
                 {
                     e.Handled = true;
                     CloseAnimated();
@@ -1727,7 +1779,7 @@ namespace DesktopGlassBox
             _searchPill.Child = searchInner;
             headerGrid.Children.Add(_searchPill);
 
-            // Top-right action pills: [+ 新建分组] & [显示/隐藏桌面图标]
+            // Top-right action pills: [大小 100%] & [+ 新建分组] & [显示/隐藏桌面图标]
             var rightActions = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -1736,6 +1788,17 @@ namespace DesktopGlassBox
                 Margin = new Thickness(0, 0, 44, 13)
             };
 
+            _scaleBtnLabel = new TextBlock
+            {
+                Text = "大小 " + AppConfig.ClampLaunchpadScale(_config.LaunchpadScalePercent) + "%",
+                FontFamily = new MediaFontFamily("Microsoft YaHei UI"),
+                FontSize = 12.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            _scaleBtn = CreateHeaderPill(_scaleBtnLabel, () => ToggleScalePopover());
+            _scaleBtn.ToolTip = "调节收纳篮整体大小（也支持 Ctrl + 滚轮缩放）";
+            _scaleBtn.Margin = new Thickness(0, 0, 10, 0);
+
             _newGroupLabel = new TextBlock
             {
                 Text = "+ 新建分组",
@@ -1743,11 +1806,15 @@ namespace DesktopGlassBox
                 FontSize = 12.5,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            _newGroupBtn = CreateHeaderPill(_newGroupLabel, () => OpenGroupDialog("新建分组", "", name =>
+            _newGroupBtn = CreateHeaderPill(_newGroupLabel, () =>
             {
-                _controller.CreateGroup(name);
-                RenderBento();
-            }));
+                HideScalePopover();
+                OpenGroupDialog("新建分组", "", name =>
+                {
+                    _controller.CreateGroup(name);
+                    RenderBento();
+                });
+            });
             _newGroupBtn.Margin = new Thickness(0, 0, 10, 0);
 
             _desktopToggleLabel = new TextBlock
@@ -1759,6 +1826,7 @@ namespace DesktopGlassBox
             };
             _desktopToggleBtn = CreateHeaderPill(_desktopToggleLabel, () => _controller.ToggleDesktopIconsWithRefresh());
 
+            rightActions.Children.Add(_scaleBtn);
             rightActions.Children.Add(_newGroupBtn);
             rightActions.Children.Add(_desktopToggleBtn);
             headerGrid.Children.Add(rightActions);
@@ -1823,6 +1891,13 @@ namespace DesktopGlassBox
             Grid.SetRow(stageHost, 1);
             _contentLayout.Children.Add(stageHost);
 
+            // Inline floating scale popover anchored beneath top-right header pills (zero extra HWND!)
+            _scaleSaveDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+            _scaleSaveDebounce.Tick += (s, e) => { _scaleSaveDebounce.Stop(); _config.Save(); };
+            _scalePopover = BuildScalePopover(out _scaleValueText, out _scaleSlider);
+            Grid.SetRowSpan(_scalePopover, 2);
+            _contentLayout.Children.Add(_scalePopover);
+
             _rootGrid.Children.Add(_contentLayout);
 
             // Layer 4: Topmost GPU canvas for silky drag ghost
@@ -1836,6 +1911,7 @@ namespace DesktopGlassBox
             Content = _rootGrid;
 
             PreviewKeyDown += OnWindowKeyDown;
+            PreviewMouseWheel += OnWindowPreviewMouseWheel;
             PreviewMouseMove += OnWindowMouseMove;
             PreviewMouseLeftButtonUp += OnWindowMouseUp;
             Deactivated += (s, e) =>
@@ -1848,12 +1924,27 @@ namespace DesktopGlassBox
             ApplyGlassMode(_config.GlassMode);
         }
 
+        private static bool IsDescendantOf(DependencyObject source, DependencyObject ancestor)
+        {
+            DependencyObject cur = source;
+            while (cur != null)
+            {
+                if (cur == ancestor) return true;
+                DependencyObject parent = (cur is Visual || cur is System.Windows.Media.Media3D.Visual3D)
+                    ? VisualTreeHelper.GetParent(cur)
+                    : null;
+                if (parent == null) parent = LogicalTreeHelper.GetParent(cur);
+                cur = parent;
+            }
+            return false;
+        }
+
         private bool IsClickInsideInteractiveArea(DependencyObject source)
         {
             DependencyObject cur = source;
             while (cur != null)
             {
-                if (cur == _searchPill || cur == _newGroupBtn || cur == _desktopToggleBtn)
+                if (cur == _searchPill || cur == _scaleBtn || cur == _scalePopover || cur == _newGroupBtn || cur == _desktopToggleBtn)
                     return true;
                 if (cur is ScrollBar)
                     return true;
@@ -1891,6 +1982,276 @@ namespace DesktopGlassBox
             btn.MouseLeave += (s, e) => AnimateDoubleSmooth(btn, OpacityProperty, 0.85, 140, null);
             btn.MouseLeftButtonDown += (s, e) => { e.Handled = true; onClick(); };
             return btn;
+        }
+
+        private Border BuildScalePopover(out TextBlock valText, out Slider slider)
+        {
+            var uiFont = new MediaFontFamily("Microsoft YaHei UI");
+            var stack = new StackPanel { Orientation = Orientation.Vertical };
+
+            var topRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var titleTb = new TextBlock
+            {
+                Text = "收纳篮大小",
+                FontFamily = uiFont,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = System.Windows.Media.Brushes.White,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(titleTb, 0);
+            topRow.Children.Add(titleTb);
+
+            valText = new TextBlock
+            {
+                Text = AppConfig.ClampLaunchpadScale(_config.LaunchpadScalePercent) + "%",
+                FontFamily = uiFont,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(MediaColor.FromRgb(125, 211, 252))
+            };
+            var valBadge = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(7, 1.5, 7, 2),
+                Margin = new Thickness(8, 0, 0, 0),
+                Background = new SolidColorBrush(MediaColor.FromArgb(42, 56, 189, 248)),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = valText
+            };
+            Grid.SetColumn(valBadge, 1);
+            topRow.Children.Add(valBadge);
+
+            var resetTb = new TextBlock
+            {
+                Text = "恢复默认",
+                FontFamily = uiFont,
+                FontSize = 11.2,
+                Foreground = new SolidColorBrush(MediaColor.FromArgb(195, 210, 224, 245)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand
+            };
+            resetTb.MouseEnter += (s, e) => resetTb.Foreground = System.Windows.Media.Brushes.White;
+            resetTb.MouseLeave += (s, e) => resetTb.Foreground = new SolidColorBrush(MediaColor.FromArgb(195, 210, 224, 245));
+            resetTb.MouseLeftButtonDown += (s, e) => { e.Handled = true; ApplyLaunchpadScale(100, true); };
+            Grid.SetColumn(resetTb, 2);
+            topRow.Children.Add(resetTb);
+            stack.Children.Add(topRow);
+
+            // 4 Quick preset buttons
+            var presetGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            int[] presets = { 80, 100, 115, 130 };
+            string[] labels = { "紧凑", "标准", "舒适", "大号" };
+            for (int i = 0; i < presets.Length; i++)
+            {
+                presetGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                int pct = presets[i];
+                var pStack = new StackPanel { Orientation = Orientation.Vertical, HorizontalAlignment = HorizontalAlignment.Center };
+                pStack.Children.Add(new TextBlock
+                {
+                    Text = labels[i],
+                    FontFamily = uiFont,
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = System.Windows.Media.Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+                pStack.Children.Add(new TextBlock
+                {
+                    Text = pct + "%",
+                    FontFamily = uiFont,
+                    FontSize = 10,
+                    Foreground = new SolidColorBrush(MediaColor.FromArgb(180, 215, 226, 245)),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, 1, 0, 0)
+                });
+                var pb = new Border
+                {
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(4, 6, 4, 6),
+                    Margin = new Thickness(i == 0 ? 0 : 3, 0, i == presets.Length - 1 ? 0 : 3, 0),
+                    BorderThickness = new Thickness(1),
+                    Cursor = Cursors.Hand,
+                    Child = pStack
+                };
+                pb.MouseLeftButtonDown += (s, e) => { e.Handled = true; ApplyLaunchpadScale(pct, true); };
+                Grid.SetColumn(pb, i);
+                presetGrid.Children.Add(pb);
+                _scalePresetButtons[pct] = pb;
+            }
+            stack.Children.Add(presetGrid);
+
+            // Slider row: [-]  Slider(70..135)  [+]
+            var sliderRow = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            sliderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            sliderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            sliderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var btnMinus = CreateScaleStepBtn("−", () => ApplyLaunchpadScale(_config.LaunchpadScalePercent - 5, true));
+            Grid.SetColumn(btnMinus, 0);
+            sliderRow.Children.Add(btnMinus);
+
+            slider = new Slider
+            {
+                Minimum = 70,
+                Maximum = 135,
+                Value = AppConfig.ClampLaunchpadScale(_config.LaunchpadScalePercent),
+                SmallChange = 5,
+                LargeChange = 10,
+                TickFrequency = 5,
+                IsSnapToTickEnabled = true,
+                IsMoveToPointEnabled = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 8, 0)
+            };
+            slider.ValueChanged += (s, e) =>
+            {
+                if (_updatingScaleUi) return;
+                ApplyLaunchpadScale((int)Math.Round(e.NewValue), false);
+            };
+            Grid.SetColumn(slider, 1);
+            sliderRow.Children.Add(slider);
+
+            var btnPlus = CreateScaleStepBtn("+", () => ApplyLaunchpadScale(_config.LaunchpadScalePercent + 5, true));
+            Grid.SetColumn(btnPlus, 2);
+            sliderRow.Children.Add(btnPlus);
+            stack.Children.Add(sliderRow);
+
+            stack.Children.Add(new TextBlock
+            {
+                Text = "提示：也可按住 Ctrl + 滚轮随时缩放，Ctrl + 0 还原",
+                FontFamily = uiFont,
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(MediaColor.FromArgb(155, 200, 214, 236)),
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+
+            var card = new Border
+            {
+                Width = 286,
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(14, 12, 14, 11),
+                Background = new SolidColorBrush(MediaColor.FromArgb(238, 18, 22, 34)),
+                BorderBrush = new SolidColorBrush(MediaColor.FromArgb(115, 255, 255, 255)),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 78, 44, 0),
+                Visibility = Visibility.Collapsed,
+                Child = stack
+            };
+            UpdateScalePresetHighlights();
+            return card;
+        }
+
+        private static Border CreateScaleStepBtn(string glyph, Action onClick)
+        {
+            var idle = new SolidColorBrush(MediaColor.FromArgb(28, 255, 255, 255));
+            var hover = new SolidColorBrush(MediaColor.FromArgb(56, 255, 255, 255));
+            var b = new Border
+            {
+                Width = 26,
+                Height = 26,
+                CornerRadius = new CornerRadius(7),
+                Background = idle,
+                Cursor = Cursors.Hand,
+                Child = new TextBlock
+                {
+                    Text = glyph,
+                    FontFamily = new MediaFontFamily("Microsoft YaHei UI"),
+                    FontSize = 14,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = System.Windows.Media.Brushes.White,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, -1, 0, 0)
+                }
+            };
+            b.MouseEnter += (s, e) => b.Background = hover;
+            b.MouseLeave += (s, e) => b.Background = idle;
+            b.MouseLeftButtonDown += (s, e) => { e.Handled = true; onClick(); };
+            return b;
+        }
+
+        private void ToggleScalePopover()
+        {
+            if (_scalePopover.Visibility == Visibility.Visible)
+                HideScalePopover();
+            else
+            {
+                SyncScaleControls();
+                _scalePopover.Visibility = Visibility.Visible;
+            }
+        }
+
+        private void HideScalePopover()
+        {
+            if (_scalePopover != null && _scalePopover.Visibility == Visibility.Visible)
+                _scalePopover.Visibility = Visibility.Collapsed;
+        }
+
+        private void SyncScaleControls()
+        {
+            int pct = AppConfig.ClampLaunchpadScale(_config.LaunchpadScalePercent);
+            _updatingScaleUi = true;
+            _scaleBtnLabel.Text = "大小 " + pct + "%";
+            if (_scaleValueText != null) _scaleValueText.Text = pct + "%";
+            if (_scaleSlider != null) _scaleSlider.Value = pct;
+            UpdateScalePresetHighlights();
+            _updatingScaleUi = false;
+        }
+
+        private void UpdateScalePresetHighlights()
+        {
+            int cur = AppConfig.ClampLaunchpadScale(_config.LaunchpadScalePercent);
+            foreach (var kv in _scalePresetButtons)
+            {
+                bool active = kv.Key == cur;
+                kv.Value.Background = new SolidColorBrush(active
+                    ? MediaColor.FromArgb(95, 56, 189, 248)
+                    : MediaColor.FromArgb(24, 255, 255, 255));
+                kv.Value.BorderBrush = new SolidColorBrush(active
+                    ? MediaColor.FromArgb(185, 125, 211, 252)
+                    : MediaColor.FromArgb(35, 255, 255, 255));
+            }
+        }
+
+        private void ApplyLaunchpadScale(int requestedPercent, bool saveImmediately)
+        {
+            int clamped = AppConfig.ClampLaunchpadScale(requestedPercent);
+            bool changed = clamped != _config.LaunchpadScalePercent;
+            _config.LaunchpadScalePercent = clamped;
+            SyncScaleControls();
+            if (changed)
+            {
+                if (_isOpen) RenderBento();
+                if (saveImmediately)
+                {
+                    _scaleSaveDebounce.Stop();
+                    _config.Save();
+                }
+                else
+                {
+                    _scaleSaveDebounce.Stop();
+                    _scaleSaveDebounce.Start();
+                }
+            }
+        }
+
+        private void OnWindowPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control &&
+                _dialogOverlay.Visibility != Visibility.Visible && !_isDragging)
+            {
+                e.Handled = true;
+                int delta = e.Delta > 0 ? 5 : -5;
+                ApplyLaunchpadScale(_config.LaunchpadScalePercent + delta, false);
+            }
         }
 
         private Grid BuildInlineDialog(out Border card, out TextBlock title, out TextBox input)
@@ -2026,6 +2387,7 @@ namespace DesktopGlassBox
                     MediaColor.FromArgb(128, 245, 248, 255),
                     MediaColor.FromArgb(148, 232, 238, 248), 90);
                 StyleHeaderPill(_searchPill, 140, 205, 26, 34, 48);
+                StyleHeaderPill(_scaleBtn, 128, 195, 26, 34, 48);
                 StyleHeaderPill(_newGroupBtn, 128, 195, 26, 34, 48);
                 StyleHeaderPill(_desktopToggleBtn, 128, 195, 26, 34, 48);
                 _searchBox.Foreground = new SolidColorBrush(MediaColor.FromRgb(22, 28, 42));
@@ -2039,6 +2401,7 @@ namespace DesktopGlassBox
                     MediaColor.FromArgb(146, 14, 18, 30),
                     MediaColor.FromArgb(202, 7, 9, 16));
                 StyleHeaderPill(_searchPill, 42, 92, 242, 246, 255);
+                StyleHeaderPill(_scaleBtn, 38, 86, 235, 242, 255);
                 StyleHeaderPill(_newGroupBtn, 38, 86, 235, 242, 255);
                 StyleHeaderPill(_desktopToggleBtn, 38, 86, 235, 242, 255);
                 _searchBox.Foreground = System.Windows.Media.Brushes.White;
@@ -2052,6 +2415,7 @@ namespace DesktopGlassBox
                     MediaColor.FromArgb(92, 16, 20, 32),
                     MediaColor.FromArgb(148, 9, 12, 22));
                 StyleHeaderPill(_searchPill, 52, 118, 248, 250, 255);
+                StyleHeaderPill(_scaleBtn, 44, 102, 242, 248, 255);
                 StyleHeaderPill(_newGroupBtn, 44, 102, 242, 248, 255);
                 StyleHeaderPill(_desktopToggleBtn, 44, 102, 242, 248, 255);
                 _searchBox.Foreground = System.Windows.Media.Brushes.White;
@@ -2099,6 +2463,8 @@ namespace DesktopGlassBox
             _clearBtn.Visibility = Visibility.Collapsed;
             _searchBox.CaretBrush = System.Windows.Media.Brushes.Transparent;
             _dialogOverlay.Visibility = Visibility.Collapsed;
+            HideScalePopover();
+            SyncScaleControls();
             UpdateDesktopIconsToggleButton();
             RenderBento();
 
@@ -2143,6 +2509,13 @@ namespace DesktopGlassBox
         public void CloseAnimated()
         {
             if (!_isOpen || _isClosing) return;
+            if (_scaleSaveDebounce != null && _scaleSaveDebounce.IsEnabled)
+            {
+                _scaleSaveDebounce.Stop();
+                _config.Save();
+            }
+            _hoveredGroupId = null;
+            HideScalePopover();
             CancelDrag();
             _isClosing = true;
 
@@ -2218,15 +2591,45 @@ namespace DesktopGlassBox
             bool lightText = _glassMode != GlassStyleMode.Light;
             int totalVisibleItems = 0;
 
+            double scale = AppConfig.ClampLaunchpadScale(_config.LaunchpadScalePercent) / 100.0;
+            double sidePad = Math.Max(20.0, Width * (scale > 1.0 ? Math.Max(0.018, 0.036 - (scale - 1.0) * 0.045) : 0.036));
+            _bentoScroller.Padding = new Thickness(sidePad, 8, sidePad, 26);
+
+            double contentSpan = Math.Max(600.0, Width - 2.0 * sidePad);
+            if (scale < 1.0)
+            {
+                _bentoRootStack.MaxWidth = Math.Max(680.0, Math.Round(contentSpan * (0.48 + 0.52 * scale)));
+                _bentoRootStack.HorizontalAlignment = HorizontalAlignment.Center;
+            }
+            else
+            {
+                _bentoRootStack.MaxWidth = double.PositiveInfinity;
+                _bentoRootStack.HorizontalAlignment = HorizontalAlignment.Stretch;
+            }
+
+            double effectiveWidth = Math.Min(contentSpan, _bentoRootStack.MaxWidth);
+            double tileMinW = Math.Round(92.0 * scale);
+            double cardPadX = Math.Round(18.0 * (0.55 + 0.45 * scale));
+            double cardMargin = Math.Round(10.0 * (0.60 + 0.40 * scale));
+            int normalSlotCols = Width >= 980 ? 4 : 3;
+
+            double minIslandW = tileMinW * normalSlotCols + cardPadX * 2.0 + cardMargin * 2.0;
+            if (Width >= 1180 && effectiveWidth + 48.0 >= minIslandW * 3.0)
+                _islandCols = 3;
+            else if (effectiveWidth + 36.0 >= minIslandW * 2.0)
+                _islandCols = 2;
+            else
+                _islandCols = 1;
+
             int islandCols = Math.Max(1, _islandCols);
             for (int c = 0; c < islandCols; c++)
                 _islandsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            int normalSlotCols = Width >= 980 ? 4 : 3;
-            int inboxSlotCols = Math.Max(4, Math.Min(12, (int)((Math.Max(600, Width) - 140) / 114)));
+            int inboxSlotCols = Math.Max(4, Math.Min(14, (int)((effectiveWidth - 40.0) / Math.Max(74.0, 114.0 * scale))));
 
-            // Pre-collect visible normal groups so each horizontal row of islands aligns its slot row count cleanly!
+            // Pre-collect visible normal groups so auto rows align cleanly while custom-row baskets keep independent heights!
             var visibleNormalGroups = new List<GroupModel>();
-            var visibleNormalNeededRows = new List<int>();
+            var visibleNormalAutoRows = new List<int>();
+            var visibleNormalMinRows = new List<int>();
             GroupModel visibleInbox = null;
 
             foreach (var g in _groups)
@@ -2256,9 +2659,11 @@ namespace DesktopGlassBox
                 else
                 {
                     visibleNormalGroups.Add(g);
-                    // Always guarantee at least 2 rows and at least 1 open slot (auto-add a row when a row fills up)
-                    int neededRows = Math.Max(2, (maxOccupiedIdx + 1) / normalSlotCols + 1);
-                    visibleNormalNeededRows.Add(neededRows);
+                    int minOccupiedRows = maxOccupiedIdx >= 0 ? (maxOccupiedIdx / normalSlotCols) + 1 : 1;
+                    // Auto mode guarantees at least 2 rows and at least 1 open slot for easy dragging
+                    int autoRows = Math.Max(2, (maxOccupiedIdx + 1) / normalSlotCols + 1);
+                    visibleNormalMinRows.Add(minOccupiedRows);
+                    visibleNormalAutoRows.Add(autoRows);
                 }
             }
 
@@ -2273,7 +2678,7 @@ namespace DesktopGlassBox
                         maxInboxIdx = i;
                 }
                 int inboxRows = Math.Max(1, (maxInboxIdx + 1) / inboxSlotCols + 1);
-                var iv = BuildGlassIsland(visibleInbox, q, searching, lightText, inboxSlotCols, inboxRows);
+                var iv = BuildGlassIsland(visibleInbox, q, searching, lightText, inboxSlotCols, inboxRows, 1, false);
                 _islandVisuals.Add(iv);
                 _inboxHost.Child = iv.CardBorder;
                 _inboxHost.Visibility = Visibility.Visible;
@@ -2289,13 +2694,22 @@ namespace DesktopGlassBox
                 int colIdx = idx % islandCols;
                 int rowStart = rowIdx * islandCols;
                 int rowEnd = Math.Min(visibleNormalGroups.Count, rowStart + islandCols);
-                int alignedRows = 2;
+
+                bool anyCustomInRow = false;
+                int alignedAutoRows = 2;
                 for (int k = rowStart; k < rowEnd; k++)
                 {
-                    if (visibleNormalNeededRows[k] > alignedRows) alignedRows = visibleNormalNeededRows[k];
+                    if (visibleNormalGroups[k].CustomRows > 0) anyCustomInRow = true;
+                    if (visibleNormalAutoRows[k] > alignedAutoRows) alignedAutoRows = visibleNormalAutoRows[k];
                 }
 
-                var iv = BuildGlassIsland(visibleNormalGroups[idx], q, searching, lightText, normalSlotCols, alignedRows);
+                GroupModel g = visibleNormalGroups[idx];
+                int minRows = visibleNormalMinRows[idx];
+                int finalRows = anyCustomInRow
+                    ? (g.CustomRows > 0 ? Math.Max(g.CustomRows, minRows) : visibleNormalAutoRows[idx])
+                    : alignedAutoRows;
+
+                var iv = BuildGlassIsland(g, q, searching, lightText, normalSlotCols, finalRows, minRows, anyCustomInRow);
                 _islandVisuals.Add(iv);
                 Grid.SetRow(iv.CardBorder, rowIdx);
                 Grid.SetColumn(iv.CardBorder, colIdx);
@@ -2305,7 +2719,7 @@ namespace DesktopGlassBox
             _emptyLabel.Visibility = (searching && totalVisibleItems == 0) ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        private IslandVisual BuildGlassIsland(GroupModel group, string query, bool searching, bool lightText, int slotCols, int slotRows)
+        private IslandVisual BuildGlassIsland(GroupModel group, string query, bool searching, bool lightText, int slotCols, int slotRows, int minOccupiedRows, bool independentHeight)
         {
             var matchedEntries = new List<DesktopEntry>();
             for (int i = 0; i < group.ItemPaths.Count; i++)
@@ -2327,15 +2741,22 @@ namespace DesktopGlassBox
                 ? MediaColor.FromArgb(175, 110, 215, 255)
                 : (lightText ? MediaColor.FromArgb(92, 255, 255, 255) : MediaColor.FromArgb(225, 255, 255, 255));
 
+            double scale = AppConfig.ClampLaunchpadScale(_config.LaunchpadScalePercent) / 100.0;
+            double cardRadius = Math.Round(24.0 * (0.65 + 0.35 * scale));
+            double cardMargin = Math.Round(10.0 * (0.60 + 0.40 * scale));
+            double cardPadX = Math.Round(18.0 * (0.55 + 0.45 * scale));
+            double cardPadY = Math.Round(15.0 * (0.55 + 0.45 * scale));
+            double titleFont = Math.Round(14.0 * (0.50 + 0.50 * scale), 1);
+
             var card = new Border
             {
-                CornerRadius = new CornerRadius(24),
-                Margin = group.IsInbox ? new Thickness(0) : new Thickness(10),
-                Padding = new Thickness(18, 15, 18, 14),
+                CornerRadius = new CornerRadius(cardRadius),
+                Margin = group.IsInbox ? new Thickness(0) : new Thickness(cardMargin),
+                Padding = new Thickness(cardPadX, cardPadY, cardPadX, Math.Max(10, cardPadY - 1)),
                 Background = new LinearGradientBrush(bgTop, bgBot, 125),
                 BorderBrush = new SolidColorBrush(rimCol),
                 BorderThickness = new Thickness(1.2),
-                VerticalAlignment = VerticalAlignment.Stretch
+                VerticalAlignment = independentHeight ? VerticalAlignment.Top : VerticalAlignment.Stretch
             };
 
             var iv = new IslandVisual
@@ -2364,7 +2785,7 @@ namespace DesktopGlassBox
             {
                 Text = group.IsInbox ? "✨ " + group.Name + "（拖进下方任意格子即可归类）" : group.Name,
                 FontFamily = new MediaFontFamily("Microsoft YaHei UI"),
-                FontSize = 14,
+                FontSize = titleFont,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = lightText
                     ? new SolidColorBrush(MediaColor.FromArgb(242, 255, 255, 255))
@@ -2412,10 +2833,116 @@ namespace DesktopGlassBox
 
             if (!group.IsInbox)
             {
+                var actionBar = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                System.Windows.Media.Brush btnFg = lightText ? (System.Windows.Media.Brush)System.Windows.Media.Brushes.White : new SolidColorBrush(MediaColor.FromRgb(30, 40, 58));
+                System.Windows.Media.Brush hoverBg = new SolidColorBrush(lightText ? MediaColor.FromArgb(46, 255, 255, 255) : MediaColor.FromArgb(32, 20, 30, 50));
+
+                // Subtle hover-only [- / +] quick row stepper for this individual basket (hidden during search)
+                if (!searching)
+                {
+                    var rowStepper = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 4, 0),
+                        Opacity = string.Equals(_hoveredGroupId, group.Id, StringComparison.Ordinal) ? 1.0 : 0.0
+                    };
+                    bool canShrink = slotRows > minOccupiedRows;
+                    bool canGrow = slotRows < 8;
+
+                    var btnLess = new Border
+                    {
+                        Width = 22, Height = 22, CornerRadius = new CornerRadius(6),
+                        Background = System.Windows.Media.Brushes.Transparent,
+                        Cursor = canShrink ? Cursors.Hand : Cursors.Arrow,
+                        Opacity = canShrink ? 0.92 : 0.30,
+                        ToolTip = canShrink ? ("减少 1 行（当前 " + slotRows + " 行）") : ("已有 " + minOccupiedRows + " 行图标，无法继续缩小"),
+                        Child = new TextBlock
+                        {
+                            Text = "−",
+                            FontSize = 13, FontWeight = FontWeights.SemiBold,
+                            Foreground = btnFg,
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Margin = new Thickness(0, -1, 0, 0)
+                        }
+                    };
+                    if (canShrink)
+                    {
+                        btnLess.MouseEnter += (s, e) => btnLess.Background = hoverBg;
+                        btnLess.MouseLeave += (s, e) => btnLess.Background = System.Windows.Media.Brushes.Transparent;
+                        btnLess.MouseLeftButtonDown += (s, e) =>
+                        {
+                            e.Handled = true;
+                            _hoveredGroupId = group.Id;
+                            _controller.SetGroupRows(group, Math.Max(minOccupiedRows, slotRows - 1));
+                            RenderBento();
+                        };
+                    }
+                    else
+                    {
+                        btnLess.MouseLeftButtonDown += (s, e) => { e.Handled = true; };
+                    }
+
+                    var btnMoreRows = new Border
+                    {
+                        Width = 22, Height = 22, CornerRadius = new CornerRadius(6),
+                        Margin = new Thickness(2, 0, 0, 0),
+                        Background = System.Windows.Media.Brushes.Transparent,
+                        Cursor = canGrow ? Cursors.Hand : Cursors.Arrow,
+                        Opacity = canGrow ? 0.92 : 0.30,
+                        ToolTip = canGrow ? ("增加 1 行（当前 " + slotRows + " 行）") : "已达最大 8 行",
+                        Child = new TextBlock
+                        {
+                            Text = "+",
+                            FontSize = 13, FontWeight = FontWeights.SemiBold,
+                            Foreground = btnFg,
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Margin = new Thickness(0, -1, 0, 0)
+                        }
+                    };
+                    if (canGrow)
+                    {
+                        btnMoreRows.MouseEnter += (s, e) => btnMoreRows.Background = hoverBg;
+                        btnMoreRows.MouseLeave += (s, e) => btnMoreRows.Background = System.Windows.Media.Brushes.Transparent;
+                        btnMoreRows.MouseLeftButtonDown += (s, e) =>
+                        {
+                            e.Handled = true;
+                            _hoveredGroupId = group.Id;
+                            _controller.SetGroupRows(group, Math.Min(8, slotRows + 1));
+                            RenderBento();
+                        };
+                    }
+                    else
+                    {
+                        btnMoreRows.MouseLeftButtonDown += (s, e) => { e.Handled = true; };
+                    }
+
+                    rowStepper.Children.Add(btnLess);
+                    rowStepper.Children.Add(btnMoreRows);
+                    actionBar.Children.Add(rowStepper);
+
+                    card.MouseEnter += (s, e) =>
+                    {
+                        _hoveredGroupId = group.Id;
+                        AnimateDoubleSmooth(rowStepper, OpacityProperty, 1.0, 120, null);
+                    };
+                    card.MouseLeave += (s, e) =>
+                    {
+                        if (string.Equals(_hoveredGroupId, group.Id, StringComparison.Ordinal)) _hoveredGroupId = null;
+                        AnimateDoubleSmooth(rowStepper, OpacityProperty, 0.0, 140, null);
+                    };
+                }
+
                 var moreBtn = new Border
                 {
                     Width = 28, Height = 24, CornerRadius = new CornerRadius(8),
-                    HorizontalAlignment = HorizontalAlignment.Right,
                     VerticalAlignment = VerticalAlignment.Center,
                     Background = System.Windows.Media.Brushes.Transparent,
                     Cursor = Cursors.Hand,
@@ -2424,16 +2951,16 @@ namespace DesktopGlassBox
                     {
                         Text = "···",
                         FontSize = 15, FontWeight = FontWeights.Bold,
-                        Foreground = lightText ? System.Windows.Media.Brushes.White : new SolidColorBrush(MediaColor.FromRgb(30, 40, 58)),
+                        Foreground = btnFg,
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(0, -3, 0, 0)
                     }
                 };
-                var gMenu = BuildGroupContextMenu(group);
+                var gMenu = BuildGroupContextMenu(group, slotRows, minOccupiedRows);
                 moreBtn.MouseEnter += (s, e) =>
                 {
-                    moreBtn.Background = new SolidColorBrush(MediaColor.FromArgb(40, 255, 255, 255));
+                    moreBtn.Background = hoverBg;
                     AnimateDoubleSmooth(moreBtn, OpacityProperty, 1.0, 110, null);
                 };
                 moreBtn.MouseLeave += (s, e) =>
@@ -2447,7 +2974,8 @@ namespace DesktopGlassBox
                     gMenu.PlacementTarget = moreBtn;
                     gMenu.IsOpen = true;
                 };
-                header.Children.Add(moreBtn);
+                actionBar.Children.Add(moreBtn);
+                header.Children.Add(actionBar);
             }
 
             DockPanel.SetDock(header, Dock.Top);
@@ -2499,18 +3027,20 @@ namespace DesktopGlassBox
                 };
 
                 int totalSlots = slotCols * slotRows;
+                double slotHeight = Math.Round(104.0 * scale);
+                double slotRadius = Math.Round(16.0 * (0.65 + 0.35 * scale));
                 for (int slotIdx = 0; slotIdx < totalSlots; slotIdx++)
                 {
                     var slotHost = new Grid
                     {
-                        Height = 104,
+                        Height = slotHeight,
                         Margin = new Thickness(2, 2, 2, 3),
                         Background = System.Windows.Media.Brushes.Transparent
                     };
 
                     var slotGuide = new Border
                     {
-                        CornerRadius = new CornerRadius(16),
+                        CornerRadius = new CornerRadius(slotRadius),
                         Margin = new Thickness(3),
                         Opacity = 0.0,
                         Background = new SolidColorBrush(lightText
@@ -2525,7 +3055,7 @@ namespace DesktopGlassBox
 
                     var dropOutline = new Border
                     {
-                        CornerRadius = new CornerRadius(16),
+                        CornerRadius = new CornerRadius(slotRadius),
                         Margin = new Thickness(2),
                         Opacity = 0.0,
                         Background = new SolidColorBrush(MediaColor.FromArgb(52, 96, 195, 255)),
@@ -2570,11 +3100,44 @@ namespace DesktopGlassBox
             return iv;
         }
 
-        private ContextMenu BuildGroupContextMenu(GroupModel group)
+        private ContextMenu BuildGroupContextMenu(GroupModel group, int currentRows, int minOccupiedRows)
         {
             var menu = new ContextMenu();
             menu.Opened += (s, e) => _suppressDeactivate = true;
             menu.Closed += (s, e) => { _suppressDeactivate = false; _lastMenuClosedAt = DateTime.UtcNow; };
+
+            var mRows = new MenuItem
+            {
+                Header = group.CustomRows > 0
+                    ? ("调整此收纳篮行数（当前 " + currentRows + " 行）")
+                    : ("调整此收纳篮行数（自动 · " + currentRows + " 行）")
+            };
+            var mAuto = new MenuItem
+            {
+                Header = "自动（按图标自适应）",
+                IsCheckable = true,
+                IsChecked = group.CustomRows == 0
+            };
+            mAuto.Click += (s, e) => { _controller.SetGroupRows(group, 0); RenderBento(); };
+            mRows.Items.Add(mAuto);
+            mRows.Items.Add(new Separator());
+            for (int r = 1; r <= 8; r++)
+            {
+                int targetR = r;
+                bool blocked = targetR < minOccupiedRows;
+                var mR = new MenuItem
+                {
+                    Header = blocked ? (targetR + " 行（已有 " + minOccupiedRows + " 行图标）") : (targetR + " 行"),
+                    IsCheckable = !blocked,
+                    IsChecked = !blocked && group.CustomRows == targetR,
+                    IsEnabled = !blocked
+                };
+                if (!blocked)
+                    mR.Click += (s, e) => { _controller.SetGroupRows(group, targetR); RenderBento(); };
+                mRows.Items.Add(mR);
+            }
+            menu.Items.Add(mRows);
+            menu.Items.Add(new Separator());
 
             var mRen = new MenuItem { Header = "重命名分组" };
             mRen.Click += (s, e) => OpenGroupDialog("重命名分组", group.Name, newName =>
@@ -2602,13 +3165,21 @@ namespace DesktopGlassBox
 
         private TileVisual BuildBentoTile(DesktopEntry entry, GroupModel group, int slotIndex, bool lightText)
         {
+            double scale = AppConfig.ClampLaunchpadScale(_config.LaunchpadScalePercent) / 100.0;
+            double tileMinW = Math.Round(92.0 * scale);
+            double tileHeight = Math.Round(104.0 * scale);
+            double iconSize = Math.Round(52.0 * scale);
+            double labelFont = Math.Round(11.5 * (0.45 + 0.55 * scale), 1);
+            double labelMaxH = Math.Round(32.0 * (0.50 + 0.50 * scale));
+            double haloRadius = Math.Round(16.0 * (0.65 + 0.35 * scale));
+
             var swapSlide = new TranslateTransform(0, 0);
             var container = new Grid
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 VerticalAlignment = VerticalAlignment.Stretch,
-                MinWidth = 92,
-                Height = 104,
+                MinWidth = tileMinW,
+                Height = tileHeight,
                 Cursor = Cursors.Hand,
                 Background = System.Windows.Media.Brushes.Transparent,
                 RenderTransform = swapSlide
@@ -2616,7 +3187,7 @@ namespace DesktopGlassBox
 
             var hoverHalo = new Border
             {
-                CornerRadius = new CornerRadius(16),
+                CornerRadius = new CornerRadius(haloRadius),
                 Margin = new Thickness(2),
                 Opacity = 0.0,
                 Background = new SolidColorBrush(lightText
@@ -2645,29 +3216,29 @@ namespace DesktopGlassBox
             var img = new System.Windows.Controls.Image
             {
                 Source = entry.IconImage,
-                Width = 52,
-                Height = 52,
+                Width = iconSize,
+                Height = iconSize,
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 3, 0, 6),
+                Margin = new Thickness(0, Math.Round(3.0 * scale), 0, Math.Round(6.0 * scale)),
                 RenderTransformOrigin = new MediaPoint(0.5, 0.5),
                 RenderTransform = iconTg
             };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
 
-            var labelGrid = new Grid { Width = 92, MaxHeight = 32 };
+            var labelGrid = new Grid { Width = tileMinW, MaxHeight = labelMaxH };
             if (lightText)
             {
                 labelGrid.Children.Add(new TextBlock
                 {
                     Text = entry.DisplayName,
                     FontFamily = new MediaFontFamily("Microsoft YaHei UI"),
-                    FontSize = 11.5,
+                    FontSize = labelFont,
                     Foreground = new SolidColorBrush(MediaColor.FromArgb(145, 0, 0, 0)),
                     TextAlignment = TextAlignment.Center,
                     TextWrapping = TextWrapping.Wrap,
                     TextTrimming = TextTrimming.CharacterEllipsis,
-                    MaxHeight = 32,
+                    MaxHeight = labelMaxH,
                     Margin = new Thickness(0, 1, 0, 0),
                     IsHitTestVisible = false
                 });
@@ -2676,14 +3247,14 @@ namespace DesktopGlassBox
             {
                 Text = entry.DisplayName,
                 FontFamily = new MediaFontFamily("Microsoft YaHei UI"),
-                FontSize = 11.5,
+                FontSize = labelFont,
                 Foreground = lightText
                     ? System.Windows.Media.Brushes.White
                     : new SolidColorBrush(MediaColor.FromRgb(18, 24, 38)),
                 TextAlignment = TextAlignment.Center,
                 TextWrapping = TextWrapping.Wrap,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxHeight = 32
+                MaxHeight = labelMaxH
             });
 
             stack.Children.Add(img);
@@ -2840,9 +3411,14 @@ namespace DesktopGlassBox
                 }
             }
 
+            double scale = AppConfig.ClampLaunchpadScale(_config.LaunchpadScalePercent) / 100.0;
+            double ghostSize = Math.Round(86.0 * scale);
+            double ghostIcon = Math.Round(64.0 * scale);
+            double ghostHalf = ghostSize / 2.0;
+
             _dragGhost = new Border
             {
-                Width = 86, Height = 86, CornerRadius = new CornerRadius(22),
+                Width = ghostSize, Height = ghostSize, CornerRadius = new CornerRadius(Math.Round(22.0 * (0.65 + 0.35 * scale))),
                 Background = new SolidColorBrush(MediaColor.FromArgb(68, 255, 255, 255)),
                 BorderBrush = new SolidColorBrush(MediaColor.FromArgb(200, 255, 255, 255)),
                 BorderThickness = new Thickness(1.2),
@@ -2851,7 +3427,7 @@ namespace DesktopGlassBox
                 Child = new System.Windows.Controls.Image
                 {
                     Source = tv.Entry.IconImage,
-                    Width = 64, Height = 64,
+                    Width = ghostIcon, Height = ghostIcon,
                     Stretch = Stretch.Uniform,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center
@@ -2859,8 +3435,8 @@ namespace DesktopGlassBox
             };
             _dragCanvas.Children.Clear();
             _dragCanvas.Children.Add(_dragGhost);
-            Canvas.SetLeft(_dragGhost, pt.X - 43);
-            Canvas.SetTop(_dragGhost, pt.Y - 43);
+            Canvas.SetLeft(_dragGhost, pt.X - ghostHalf);
+            Canvas.SetTop(_dragGhost, pt.Y - ghostHalf);
             CaptureMouse();
         }
 
@@ -2868,8 +3444,8 @@ namespace DesktopGlassBox
         {
             if (_dragGhost != null)
             {
-                Canvas.SetLeft(_dragGhost, pt.X - 43);
-                Canvas.SetTop(_dragGhost, pt.Y - 43);
+                Canvas.SetLeft(_dragGhost, pt.X - (_dragGhost.Width / 2.0));
+                Canvas.SetTop(_dragGhost, pt.Y - (_dragGhost.Height / 2.0));
             }
 
             // Hit test which Bento glass island and exact free/occupied slot cursor is over
@@ -3086,9 +3662,28 @@ namespace DesktopGlassBox
             if (e.Key == Key.Escape)
             {
                 if (_isDragging) { CancelDrag(); e.Handled = true; return; }
+                if (_scalePopover.Visibility == Visibility.Visible) { HideScalePopover(); e.Handled = true; return; }
                 if (!string.IsNullOrEmpty(_searchBox.Text)) _searchBox.Text = "";
                 else CloseAnimated();
                 e.Handled = true;
+            }
+            else if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+            {
+                if (e.Key == Key.OemPlus || e.Key == Key.Add)
+                {
+                    ApplyLaunchpadScale(_config.LaunchpadScalePercent + 5, false);
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.OemMinus || e.Key == Key.Subtract)
+                {
+                    ApplyLaunchpadScale(_config.LaunchpadScalePercent - 5, false);
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.D0 || e.Key == Key.NumPad0)
+                {
+                    ApplyLaunchpadScale(100, true);
+                    e.Handled = true;
+                }
             }
             else if (e.Key == Key.Enter)
             {

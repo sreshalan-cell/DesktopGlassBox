@@ -8,7 +8,7 @@ Full-Screen Frosted Launchpad · Floating Liquid-Glass Dock · Zero-Reserve Smar
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4?style=flat-square)](https://www.microsoft.com/windows)
 [![Runtime](https://img.shields.io/badge/Runtime-.NET%204.8%20Built--in-512BD4?style=flat-square)](#requirements)
-[![Size](https://img.shields.io/badge/Single%20EXE-~223%20KB-22C55E?style=flat-square)](#features)
+[![Size](https://img.shields.io/badge/Single%20EXE-~235%20KB-22C55E?style=flat-square)](#features)
 [![Memory](https://img.shields.io/badge/Idle%20RAM-~3.5--8%20MB-38BDF8?style=flat-square)](#features)
 [![License](https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square)](./LICENSE)
 
@@ -21,7 +21,7 @@ Full-Screen Frosted Launchpad · Floating Liquid-Glass Dock · Zero-Reserve Smar
 ## Overview
 
 **DesktopGlassBox** is a minimalist Windows 11 desktop customization suite built exclusively with built-in `.NET Framework 4.8 + WPF + Win32`.  
-With no Electron, WebView2, or Chromium overhead, all five C# modules compile into a single **`~223 KB`** native `.exe` using only **`~3.5–8 MB`** idle private memory. It **never moves or alters your original desktop files**, and every system tweak is **100% one-click reversible**.
+With no Electron, WebView2, or Chromium overhead, all five C# modules compile into a single **`~235 KB`** native `.exe` using only **`~3.5–8 MB`** idle private memory. It **never moves or alters your original desktop files**, and every system tweak is **100% one-click reversible**.
 
 ---
 
@@ -29,6 +29,7 @@ With no Electron, WebView2, or Chromium overhead, all five C# modules compile in
 
 - **Full-Screen Frosted Launchpad (`F4`)**:
   - 4-column free-slot grid with drag-and-drop reordering, 1-to-1 swapping, and custom groups saved locally in `groups.txt`.
+  - **Customizable Sizing**: Built-in global scale control (`70%–135%`, presets + slider + `Ctrl + Wheel` / `Ctrl + 0`) plus per-basket row customization (`Auto` or `1–8` rows via hover `−`/`+` steppers or `···` menu, with occupied-row safety guard).
   - Toggle native Windows desktop icons with `Shift + F4` without moving any actual files.
   - Animations automatically adapt to your monitor's native refresh rate (60Hz / 120Hz / 144Hz / 180Hz+).
 - **Floating Liquid-Glass Bottom Dock**:
@@ -76,6 +77,8 @@ cd DesktopGlassBox
 | :--- | :--- |
 | `F4` | Toggle Full-Screen Launchpad |
 | `Shift + F4` | Toggle Native Desktop Icons |
+| `Ctrl + Wheel` / `Ctrl + 0` (in Launchpad) | Live scale Launchpad (`70%–135%`) / reset to `100%` |
+| Hover Basket `−` / `+` or `···` Menu | Adjust individual basket row count (`Auto` / `1–8` rows) |
 | Left-Click Dock Icon (1 window) | Focus / Restore / Minimize |
 | Left-Click Dock Icon (2+ windows) | Open Frosted-Glass Window Picker (click to focus, `×` to close individually) |
 | Mouse Wheel on Multi-Window Dock Icon | Cycle through that app's open windows |
